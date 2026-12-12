@@ -21,7 +21,7 @@
 // keeps LOAD TO and the switcher key first and PREVIEW, CUT and TAKE last, with more presets in between.
 
 import { randomBytes } from 'node:crypto';
-import { defineModule, type Ctx, type KeySetParams } from '@rcs/module-sdk';
+import { defineModule, type Ctx, type KeySetParams, type RackObject } from '@rcs/module-sdk';
 import type { PresetView } from './q8/model.js';
 import { VideoHub, type Source } from './video/hub.js';
 import { CommandError, Switcher, type Command, type SwitcherEntry, type SwitcherView } from './switcher.js';
@@ -105,6 +105,12 @@ interface Runtime {
   busy: boolean;
   drawTimer: NodeJS.Timeout | null;
   video: VideoHub;
+  /**
+   * The rack objects last sent, as JSON ('[]' at start: nothing goes out until a switcher has been read), and
+   * whether a failed send has been logged since one last worked.
+   */
+  rackSent: string;
+  rackWarned: boolean;
 }
 let rt: Runtime | null = null;
 
@@ -249,6 +255,7 @@ function soon(ctx: C): void {
     if (!rt) return;
     rt.drawTimer = null;
     quiet(reportStatus(ctx));
+    quiet(reportRack(ctx));
     quiet(draw(ctx));
   }, 60);
 }
@@ -259,6 +266,37 @@ async function reportStatus(ctx: C): Promise<void> {
   const up = list.filter((s) => s.reachable).length;
   if (up === list.length) return ctx.status('connected', list.length === 1 ? '' : `${up} switchers`);
   return ctx.status(up ? 'connecting' : 'disconnected', list.length === 1 ? list[0]!.lastError || 'Connecting' : `${up} of ${list.length} switchers answering`);
+}
+
+/**
+ * The switchers for the unit's rack lights, each once it has been read (or failed to be). Critical is the
+ * module's own "not answering" (two misses in a row, or the first read failed); one miss is a warning.
+ * The id is the config entry's, so the operator's placement survives restarts. Units are left to the operator.
+ */
+export function rackObjects(list: SwitcherView[]): RackObject[] {
+  return list
+    .filter((s) => s.read || s.misses > 0)
+    .slice(0, 64)
+    .map((s): RackObject => ({ id: s.id.slice(0, 64), label: short(s.name, 40), status: !s.reachable ? 'critical' : s.misses ? 'warning' : 'good' }));
+}
+
+/** Sends the rack objects when they change. Controllers before 0.27.0 have no ctx.rack. */
+async function reportRack(ctx: C): Promise<void> {
+  const r = rt;
+  if (!r) return;
+  const list = rackObjects(views());
+  const json = JSON.stringify(list);
+  if (json === r.rackSent) return;
+  r.rackSent = json;
+  try {
+    await ctx.rack?.set(list);
+    r.rackWarned = false;
+  } catch (e) {
+    r.rackSent = ''; // try again on the next change
+    if (r.rackWarned) return;
+    r.rackWarned = true;
+    await ctx.log('warning', `Rack lights not updated: ${(e as Error).message}`);
+  }
 }
 
 // ---- the module's own state and config: no commands ----------------------------------------------
@@ -312,6 +350,7 @@ function sync(ctx: C): void {
   for (const [id, s] of rt.switchers) if (!next.has(id)) s.stop();
   rt.switchers = next;
   quiet(reportStatus(ctx));
+  quiet(reportRack(ctx));
 }
 
 async function addSwitcher(ctx: C, m: any): Promise<void> {
@@ -486,7 +525,7 @@ export default defineModule<State, Config>({
   async start(ctx) {
     if (rt) for (const s of rt.switchers.values()) s.stop();
     rt?.video.stop();
-    rt = { switchers: new Map(), view: 'presets', presetPage: 0, armed: null, busy: false, drawTimer: null, video: new VideoHub((m, id) => ctx.ui.send(m, id)) };
+    rt = { switchers: new Map(), view: 'presets', presetPage: 0, armed: null, busy: false, drawTimer: null, video: new VideoHub((m, id) => ctx.ui.send(m, id)), rackSent: '[]', rackWarned: false };
     await ctx.state.init({ sw: '', target: 'pvw' });
     await ctx.strip.set([
       { id: 'presets', label: 'Presets', icon: 'assets/presets.svg' },

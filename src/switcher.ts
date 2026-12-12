@@ -25,6 +25,8 @@ export interface SwitcherView {
   read: boolean;
   lastError: string;
   lastSeen: number;
+  /** Reads in a row that failed; 0 again once one succeeds. */
+  misses: number;
   screens: ScreenView[];
   presets: PresetView[];
   inputs: InputView[];
@@ -50,7 +52,6 @@ export class Switcher extends EventEmitter {
   private count = 0;
   private rawInterfaces: unknown = null;
   private echo: EchoStream[] = [];
-  private sinceLastOk = 0;
   view: SwitcherView;
 
   constructor(
@@ -60,7 +61,7 @@ export class Switcher extends EventEmitter {
   ) {
     super();
     this.client = new Q8Client(entry.host, entry.port || undefined, timeoutMs);
-    this.view = { id: entry.id, host: entry.host, name: entry.label || entry.host, model: '', serial: '', reachable: false, read: false, lastError: '', lastSeen: 0, screens: [], presets: [], inputs: [], echo: [] };
+    this.view = { id: entry.id, host: entry.host, name: entry.label || entry.host, model: '', serial: '', reachable: false, read: false, lastError: '', lastSeen: 0, misses: 0, screens: [], presets: [], inputs: [], echo: [] };
   }
 
   start(): void {
@@ -95,7 +96,6 @@ export class Switcher extends EventEmitter {
       // Not every model has it: leave it empty then.
       if (wantInterfaces) this.echo = await c.get('layers/echo').then(echoOf, () => []);
       this.count++;
-      this.sinceLastOk = 0;
       const inputs = inputsOf(interfaces);
       const d = c.session?.device;
       const next: SwitcherView = {
@@ -107,6 +107,7 @@ export class Switcher extends EventEmitter {
         read: true,
         lastError: '',
         lastSeen: Date.now(),
+        misses: 0,
         screens: screensOf(screens, layers, interfaces, inputs),
         presets: presetsOf(presets),
         inputs,
@@ -117,13 +118,17 @@ export class Switcher extends EventEmitter {
       if (changed) this.emit('change');
     } catch (e) {
       if (this.stopped) return;
-      this.sinceLastOk++;
+      const misses = this.view.misses + 1;
       const msg = (e as Error).message;
       // One missed reply is often a busy switcher: say so only after two.
-      if (this.sinceLastOk >= 2 || !this.view.read) {
+      if (misses >= 2 || !this.view.read) {
         const was = this.view.reachable || this.view.lastError !== msg;
-        this.view = { ...this.view, reachable: false, lastError: msg };
+        this.view = { ...this.view, misses, reachable: false, lastError: msg };
         if (was) this.emit('change');
+      } else {
+        // Still shown as answering, but the rack lights warn about the missed reply.
+        this.view = { ...this.view, misses };
+        this.emit('change');
       }
     } finally {
       this.polling = false;

@@ -3,8 +3,9 @@
 // keys, preview and take, and what is shown on each screen.
 import { startTestModule, type TestModule } from '@rcs/module-sdk/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import mod, { KEY, type Config, type State } from '../src/index.js';
+import mod, { KEY, rackObjects, type Config, type State } from '../src/index.js';
 import { Q8Simulator } from '../src/sim/q8.js';
+import type { SwitcherView } from '../src/switcher.js';
 
 let sim: TestModule<State, Config> | null = null;
 const cleanups: (() => Promise<void>)[] = [];
@@ -86,6 +87,57 @@ describe('the switcher is the source of truth', () => {
     sim = await startTestModule(mod, { config });
     await until(() => last()?.switchers?.[1]?.lastError === 'Connection refused', 4000, 'for the error');
     expect(last().switchers[1].reachable).toBe(false);
+  });
+});
+
+describe('rack lights', () => {
+  const view = (over: Partial<SwitcherView>): SwitcherView => ({
+    id: '00000001', host: '10.0.0.5', name: 'Q8 Main', model: 'Q8', serial: '', reachable: true, read: true, lastError: '', lastSeen: 1, misses: 0,
+    screens: [], presets: [], inputs: [], echo: [], ...over
+  });
+
+  it('maps each switcher by its config id: answering good, one miss a warning, not answering critical', () => {
+    expect(
+      rackObjects([
+        view({}),
+        view({ id: '00000002', misses: 1 }),
+        view({ id: '00000003', misses: 2, reachable: false }),
+        view({ id: '00000004', name: '10.0.0.8', read: false, reachable: false, misses: 1 })
+      ])
+    ).toEqual([
+      { id: '00000001', label: 'Q8 Main', status: 'good' },
+      { id: '00000002', label: 'Q8 Main', status: 'warning' },
+      { id: '00000003', label: 'Q8 Main', status: 'critical' },
+      { id: '00000004', label: '10.0.0.8', status: 'critical' }
+    ]);
+  });
+
+  it('leaves out a switcher not read yet, and keeps ids and labels within the limits', () => {
+    expect(rackObjects([view({ read: false, reachable: false })])).toEqual([]);
+    const [o] = rackObjects([view({ id: 'x'.repeat(80), name: 'é'.repeat(50) })]);
+    expect(o).toEqual({ id: 'x'.repeat(64), label: 'é'.repeat(40), status: 'good' });
+  });
+
+  it('tells the controller as the switchers answer and stop answering, and sends nothing to them', async () => {
+    const { q, port, api } = await q8();
+    const gone = await q8('Gone', 'X');
+    await gone.q.close();
+    const config: Config = { switchers: [entry('00000001', port), entry('00000002', gone.port)], allowControls: false, transitionMs: 0 };
+    sim = await startTestModule(mod, { config });
+    await until(() => sim!.rack.length === 2, 4000, 'for both switchers on the rack');
+    expect(sim.rack).toEqual([
+      { id: '00000001', label: 'Q8 Main', status: 'good' },
+      { id: '00000002', label: '127.0.0.1', status: 'critical' }
+    ]);
+    await q.close();
+    await until(() => sim!.rack[0]?.status === 'critical', 4000, 'for the switcher to go critical');
+    const back = new Q8Simulator({ name: 'Q8 Main', serial: 'Q8SIM0001' });
+    await back.listen(port, api);
+    cleanups.push(() => back.close());
+    await until(() => sim!.rack[0]?.status === 'good', 4000, 'for the switcher to come back');
+    expect(q.writes).toEqual([]);
+    expect(back.writes).toEqual([]);
+    expect(sim.errors).toEqual([]);
   });
 });
 
