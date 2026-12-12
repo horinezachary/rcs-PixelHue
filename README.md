@@ -12,6 +12,8 @@ only the Q8 shape has been tested (against the simulator here).
   and the multiviewer windows. A source with no signal shows red.
 - **Inputs**: every input with its signal and format, and where it is on program and preview.
 - **Setup**: switchers by address (up to 4), Allow controls and the transition time.
+- **Rack lights** (controller 0.27.0+): each switcher is a rack object: good while it answers, warning after one
+  missed reply, critical when it is not answering.
 
 On a 16:9 touchscreen (1920×1080) the pages use the height: on Presets the screens wrap onto lines (a wide LED
 wall on a line of its own, the IMAGs and AUX under it) so the canvases are about twice as large, and the presets
