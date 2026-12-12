@@ -205,10 +205,14 @@ describe('recall, preview and take', () => {
     await sim!.sendUi({ type: 'press-preset', guid: presetNamed('Break').guid });
     expect(q.writes).toEqual([]);
     await sim!.sendUi({ type: 'press-preset', guid: presetNamed('Break').guid });
+    // settle() does not wait for the module's HTTP request to the switcher, and the module drops a command
+    // sent while another is in flight, so wait for each command's log line (and the calls after it).
+    await until(() => sim!.logs.some((l) => /Break loaded to program/.test(l.text)), 2000, 'for the first command');
+    await sim!.settle();
     expect(q.writes[0]!.body).toMatchObject({ targetRegion: 2, serial: 9 });
     await sim!.sendUi({ type: 'control', action: 'preset', guid: presetNamed('Walk Out').guid, target: 'pvw', from: 'web' });
+    await until(() => /Walk Out loaded to preview \(the web view\)/.test(sim!.logs.at(-1)?.text ?? ''), 2000, 'for the web view command');
     expect(q.writes[1]!.body).toMatchObject({ targetRegion: 4, serial: 10 });
-    expect(sim!.logs.at(-1)?.text).toMatch(/Walk Out loaded to preview \(the web view\)/);
   });
 
   it('takes the screens selected on the switcher', async () => {
